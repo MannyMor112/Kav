@@ -1498,8 +1498,10 @@ fun TileMap(
     warming: Boolean = false,
     // The map goes with the rider (recenterOn) as they move, centred on them, until a hand moves it.
     followRider: Boolean = false,
-    // Where the rider is, on maps that offer heading-up as a control.
-    headingUpOn: Pair<Double, Double>? = null,
+    // The camera target on maps that offer heading-up as a control.
+    headingTarget: Follow? = null,
+    // While walking, start in heading-up and use navigation's tilted camera.
+    headingUpByDefault: Boolean = false,
     // Which of Kav's maps this is for native extensions' shapes ("live", "trip"; ext/NativeMap.kt), null for none.
     extOn: String? = null,
     // What the map is, in its log lines ("trip view", "trip page", "Live").
@@ -1510,10 +1512,7 @@ fun TileMap(
     val layoutDirection = LocalLayoutDirection.current
     val scope = rememberCoroutineScope()
     val camera = remember { MapCamera() }
-    var headingUp by remember { mutableStateOf(false) }
-    val headingTarget = headingUpOn?.let { (lat, lon) ->
-        riderHeading?.takeIf { it.isFinite() && lat.isFinite() && lon.isFinite() }?.let { Follow(lat, lon, it) }
-    }
+    var headingUp by remember(headingUpByDefault) { mutableStateOf(headingUpByDefault) }
     val headingFollow = headingTarget.takeIf { headingUp && away == null }
     val cameraFollow = follow ?: headingFollow
     var inViewport by remember { mutableStateOf(true) }
@@ -1523,7 +1522,7 @@ fun TileMap(
             WorldPoint(Geo.x(it.second), Geo.y(it.first))
         }
     }
-    val following = follow != null && !camera.manual
+    val following = (follow != null || headingUpByDefault && headingFollow != null) && !camera.manual
     // One tilt, never two to switch between: under the rider's fingers it follows them exactly (snap), and it eases
     // only when following starts or stops. Switching from the fingers' tilt to an eased copy lagging behind it made the
     // map jump between two angles.

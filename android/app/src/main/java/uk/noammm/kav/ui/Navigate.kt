@@ -344,9 +344,10 @@ fun NavigateScreen(
             val cardHeight = (contentHeight * .30f).coerceIn(160.dp, 240.dp)
             var headerHeight by remember { mutableIntStateOf(0) }
             val mapTop = with(LocalDensity.current) { headerHeight.toDp() }.coerceAtLeast(if (compact) 96.dp else 138.dp)
+            val activeStep = steps.getOrNull(currentStep)
             NavigateMap(trip, r, steps.getOrNull(pager.settledPage), chosen, waitingFor, here, seen, model.heading, now,
                 following = following, tapped = tappedBus, onTap = { tappedBus = it },
-                riding = steps.getOrNull(currentStep) is Step.Ride,
+                activeStep = activeStep,
                 modifier = Modifier.fillMaxSize().glassBackdrop(liquid),
                 contentPadding = if (compact) PaddingValues(top = mapTop, end = panelWidth, bottom = bottomInset + 12.dp)
                     else PaddingValues(top = mapTop, bottom = cardHeight + 88.dp + bottomInset),
@@ -1106,6 +1107,7 @@ private fun Card(
 }
 
 private const val CAMERA_FIX_S = 15 * 60L
+private const val WALK_ZOOM = 19.1f
 
 private fun followFor(
     step: Step?, chosenRide: Transit.Leg?, fix: Fix?, heading: Float?, now: Long,
@@ -1118,7 +1120,7 @@ private fun followFor(
             val path = step.leg.shape
             if (!onWalkNow(at.lat, at.lon, path, heldWalk)) return null
             val along = bearingAlong(at.lat, at.lon, path)
-            Follow(at.lat, at.lon, heading ?: along ?: 0f, zoom = 19.1f)
+            Follow(at.lat, at.lon, along ?: 0f, zoom = WALK_ZOOM)
         }
         // On board the map turns with the ride, not the phone: a seat facing backwards would point it the wrong way.
         is Step.Ride -> {
@@ -1158,8 +1160,8 @@ private fun NavigateMap(
     following: Boolean = true,
     tapped: Long? = null,
     onTap: (Long?) -> Unit = {},
-    // The trip is on a ride now (its current step), not just showing one's card.
-    riding: Boolean = false,
+    // The current step may differ from the card the rider is looking at.
+    activeStep: Step?,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(),
     attribution: Boolean = true,
@@ -1202,12 +1204,22 @@ private fun NavigateMap(
     val mePulse = animateFloatAsState(if (here == null) 0f else 1f, tween(350), label = "meReveal")
     val vehicleAlpha = animateFloatAsState(if (vehicles.isEmpty()) 0f else 1f, tween(350), label = "vehicleReveal")
     val heldWalk = remember(step) { mutableStateOf(false) }
+    val riding = activeStep is Step.Ride
     // Riding, the rider and the camera keep to the ride's road (RideRoad).
     // Only while the trip is on that ride: a rider looking at a ride's card from home stays where they are.
     val onRoad = (step as? Step.Ride)?.takeIf { riding }?.let { chosenRide }?.let { ride -> fix?.takeIf { it.isFresh(now) }?.let { RideRoad.place(ride, it) } }
     val shownHere = onRoad?.let { it.lat to it.lon } ?: here
+    val pedestrian = !riding && (step is Step.Start || step is Step.Walk || step is Step.Wait || step is Step.Arrive)
+    val compass = heading?.takeIf { pedestrian && it.isFinite() }
+    val walkActive = step is Step.Walk && step === activeStep
+    val headingTarget = shownHere?.takeIf { following && it.first.isFinite() && it.second.isFinite() }?.let { (lat, lon) ->
+        compass?.let { Follow(lat, lon, it, zoom = if (walkActive) WALK_ZOOM else 18.5f) }
+    }
     // A ride's card follows the rider whenever they are on it, even before the trip has moved on to it.
-    val follow = if (following || step is Step.Ride) followFor(step, chosenRide, onRoad ?: fix, heading, now, heldWalk.value) else null
+    // Foot travel follows the compass independently of the route. Keep the route bearing as a fallback.
+    val follow = if (step is Step.Ride || (following && !riding && headingTarget == null))
+        followFor(step, chosenRide, onRoad ?: fix, heading, now, heldWalk.value)
+    else null
     SideEffect { heldWalk.value = follow != null && step is Step.Walk }
     val fresh = fix?.takeIf { it.isFresh(now) }
 
@@ -1258,21 +1270,19 @@ private fun NavigateMap(
     }
 
     // Walking, the arrow is the way the phone faces; riding, the way the vehicle goes.
-    val arrow = when (step) {
-        is Step.Walk -> heading
-        is Step.Ride -> follow?.bearing
-        else -> null
-    }
+    val arrow = if (step is Step.Ride) follow?.bearing else compass
     val nowSec = System.currentTimeMillis() / 1000
     fun tintOf(v: Transit.Arrival) = if (v.vehicleStatus == 2) MapInk.icons.problem else mapFreshColour(freshnessOf(v.sampleUtc, nowSec))
     val vehicleMarks = vehicles.map { v -> v to ringedMark(vehicleModes[v.tripId] ?: Mode.BUS, tintOf(v), 12f, 10f, density) }
     val headings = vehicles.filter { it.bearing >= 0 }.map { v -> v to headingMark(tintOf(v), 12f, density) }
-    // The rider gliding from fix to fix, as the vehicles do (riderArrowGeometry).
-    val me = riderArrowGeometry(shownHere, arrow, density, mePulse.value)
+    // The halo supplies the glide position; the rider layer turns without resending the vehicles.
+    val me = remember(shownHere, arrow != null, density, mePulse.value, MapInk.text, MapInk.icons) {
+        riderArrowGeometry(shownHere, arrow?.let { 0f }, density, mePulse.value)
+    }
     // Each vehicle by its id, as RouteMap names them: the map sends this layer as one, and only what has an id.
     fun idOf(v: Transit.Arrival) = "v" + v.vehicleId.ifEmpty { v.tripId.toString() }.replace(':', '.')
     val live = MapGeometry(
-        markers = me.markers + vehicleMarks.map { (v, mark) -> MapMarker(v.lat, v.lon, mark.first, alpha = vehicleAlpha.value, id = idOf(v)) } +
+        markers = vehicleMarks.map { (v, mark) -> MapMarker(v.lat, v.lon, mark.first, alpha = vehicleAlpha.value, id = idOf(v)) } +
             headings.map { (v, mark) ->
                 MapMarker(v.lat, v.lon, mark.first, v.bearing.toFloat(), vehicleAlpha.value, turns = true, id = "${idOf(v)}:turn")
             },
@@ -1289,7 +1299,8 @@ private fun NavigateMap(
             recenterOn = if (step is Step.Ride) null else remember(shownHere, legs) { recentreOn(shownHere, legs.map { it.shape }) },
             showRouteControl = step is Step.Ride && follow == null,
             contentPadding = contentPadding, follow = follow,
-            riderHeading = heading, headingUpOn = shownHere.takeIf { following && !riding && step is Step.Walk },
+            rider = me.markers.firstOrNull(), riderHeading = arrow,
+            headingTarget = headingTarget, headingUpByDefault = walkActive,
             geometry = geometry, live = live, attribution = attribution,
             onTap = { at, proj ->
                 onTap(vehicles.map { it to (proj.point(it.lat, it.lon) - at).getDistance() }
