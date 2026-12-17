@@ -121,6 +121,10 @@ internal fun HomeScreen(
                 }
                 // Each card comes, goes and moves with a fade and a glide: a trip starting or ending, the first recent trip.
                 model.activeJourney?.let { journey -> item(key = "journey") { Box(listMotion().padding(top = K.gap4)) { JourneyCard(model, journey, onResume) } } }
+                // Where the rider is likely going now, from their past searches.
+                if (model.activeJourney == null) item(key = "predicted") {
+                    PredictedTrip(model, onTrip, listMotion().padding(top = K.gap4))
+                }
                 if (model.activeJourney == null) item(key = "suggestions") {
                     HomeSuggestions(model, onLatest, listMotion().padding(top = K.gap4))
                 }
